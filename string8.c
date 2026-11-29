@@ -75,7 +75,7 @@ unsigned char GetRussianCharIndex(const char* utf8_bytes, size_t* out_char_size)
 
 	unsigned char raw_index = (unsigned char)((b2_low - 0xB0) + (is_d1 * 48));
 
-	unsigned char is_yo = (is_d1 & (b2_low == 0x91)) | ((!is_d1) & (b2_low == 0xA1));
+	unsigned char is_yo = (is_d1 & (b2 == 0x91)) | ((!is_d1) & (b2 == 0x81));
 	unsigned char yo_mask = -is_yo;
 
 	raw_index = (raw_index & ~yo_mask) | (5 & yo_mask);
@@ -128,16 +128,14 @@ int String8ToInt(string8 str) {
 
 	size_t i = 0;
 
-	// 1. Пропускаем начальные пробелы и табуляции
-	while (i < str.size && (str.data[i] == ' ' || str.data[i] == '\t' || str.data[i] == '\r' || str.data[i] == '\n')) {
+		while (i < str.size && (str.data[i] == ' ' || str.data[i] == '\t' || str.data[i] == '\r' || str.data[i] == '\n')) {
 		i++;
 	}
 	if (i == str.size) {
 		return 0;
 	}
 
-	// 2. Определяем знак числа
-	int is_negative = 0;
+		int is_negative = 0;
 	if (str.data[i] == '-') {
 		is_negative = 1;
 		i++;
@@ -146,20 +144,17 @@ int String8ToInt(string8 str) {
 		i++;
 	}
 
-	// 3. Собираем цифры в беззнаковый аккумулятор (защита от UB при переполнении int)
-	uint32_t acc = 0;
+		uint32_t acc = 0;
 	uint32_t limit = is_negative ? ((uint32_t)INT32_MAX + 1U) : (uint32_t)INT32_MAX;
 
 	while (i < str.size) {
 		char c = str.data[i];
 		if (c < '0' || c > '9') {
-			break; // Останавливаемся на первом нецифровом символе (поведение как у стандартного atoi)
-		}
+			break; 		}
 
 		uint32_t digit = (uint32_t)(c - '0');
 
-		// Проверка переполнения 32-битного int
-		if (acc > (limit - digit) / 10U) {
+				if (acc > (limit - digit) / 10U) {
 			return is_negative ? INT32_MIN : INT32_MAX;
 		}
 
@@ -167,8 +162,7 @@ int String8ToInt(string8 str) {
 		i++;
 	}
 
-	// 4. Применяем знак
-	if (is_negative) {
+		if (is_negative) {
 		if (acc == (uint32_t)INT32_MAX + 1U) {
 			return INT32_MIN;
 		}

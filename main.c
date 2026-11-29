@@ -6,48 +6,58 @@
 #include "anagram_engine.h"
 #include "file_mapping.h"
 
-// Быстрый встроенный декодер русских букв UTF-8:
-// 'а'..'я' и 'А'..'Я' -> индекс 0..31, 'ё'/'Ё' -> 5 ('е'), остальные -> 255
-static inline unsigned char FastRuIndex(const unsigned char* s, size_t* step) {
-	if (s == 0xD0) {
-		unsigned char b = s;
-		*step = 2;
-		if (b >= 0xB0 && b <= 0xBF) return (unsigned char)(b - 0xB0);      // а..п -> 0..15
-		if (b >= 0x90 && b <= 0xAF) return (unsigned char)(b - 0x90);      // А..Я -> 0..31
-		if (b == 0x81) return 5;                                           // Ё -> е
-		return 255;
-	}
-	if (s == 0xD1) {
-		unsigned char b = s;
-		*step = 2;
-		if (b >= 0x80 && b <= 0x8F) return (unsigned char)(b - 0x80 + 16); // р..я -> 16..31
-		if (b == 0x91) return 5;                                           // ё -> е
-		return 255;
-	}
-	*step = 1;
-	return 255;
-}
 
 int main(void) {
 	os_init();
 
 	Arena arena;
-	// Резервируем 512 МБ виртуального пространства (физическая RAM тратится только по факту коммита)
 	if (!ArenaInit(&arena, 512ULL * 1024 * 1024)) {
 		os_exit(1);
 	}
 
-	DictFile dfile;
-	if (Map_OpenDictFile(&dfile, "D://All_Projects//C_Projects//AnAVX//russian.txt")) {
+	char path_buf[4096];
+	const char* dict_path = "russian.txt";
 
-		// Подсказываем ОС заранее загрузить файл словаря в физическую память
+	if (os_get_arg1(path_buf, sizeof(path_buf)) > 0) {
+		dict_path = path_buf;
+	}
+	else {
+		PrintString8(STR8("Введите путь к словарю (нажмите Enter для russian.txt): "));
+		string8 input_path = InputString8(&arena);
+
+		while (input_path.size > 0 && (input_path.data[0] == ' ' || input_path.data[0] == '"')) {
+			input_path.data++;
+			input_path.size--;
+		}
+		while (input_path.size > 0 && (input_path.data[input_path.size - 1] == ' ' || input_path.data[input_path.size - 1] == '"')) {
+			input_path.size--;
+		}
+
+		if (input_path.size > 0 && input_path.size < sizeof(path_buf)) {
+			for (size_t i = 0; i < input_path.size; i++) {
+				path_buf[i] = input_path.data[i];
+			}
+			path_buf[input_path.size] = '\0';
+			dict_path = path_buf;
+		}
+	}
+
+	DictFile dfile;
+	if (Map_OpenDictFile(&dfile, dict_path)) {
+
 		os_prefetch_memory(dfile.data, dfile.size);
 
 		uint64_t t_start = os_time_ns();
 
-		WordIndexEntry* index_table = ArenaPushArray(&arena, WordIndexEntry, 1500000);
-		LetterFreqVector* freq_table = ArenaPushArray(&arena, LetterFreqVector, 1500000);
-		if (!index_table || !freq_table) {
+		const size_t MAX_WORDS = 1500000;
+		WordDatabase db = { 0 };
+		db.masks = ArenaPushArray(&arena, uint32_t, MAX_WORDS);
+		db.freqs = ArenaPushArray(&arena, LetterFreqVector, MAX_WORDS);
+		db.length_chars = ArenaPushArray(&arena, uint8_t, MAX_WORDS);
+		db.utf8_ptrs = ArenaPushArray(&arena, const char*, MAX_WORDS);
+		db.length_bytes = ArenaPushArray(&arena, uint16_t, MAX_WORDS);
+
+		if (!db.masks || !db.freqs || !db.length_chars || !db.utf8_ptrs || !db.length_bytes) {
 			Map_CloseDictFile(&dfile);
 			ArenaDestroy(&arena);
 			os_exit(1);
@@ -58,8 +68,7 @@ int main(void) {
 		const unsigned char* file_end = scan + dfile.size;
 		__m256i v_zero = _mm256_setzero_si256();
 
-		while (scan < file_end && word_cnt < 1500000) {
-			// Пропускаем переводы строк
+		while (scan < file_end && word_cnt < MAX_WORDS) {
 			while (scan < file_end && (*scan == '\n' || *scan == '\r')) {
 				scan++;
 			}
@@ -68,16 +77,13 @@ int main(void) {
 			}
 
 			const unsigned char* line_start = scan;
-			uint8_t* target_counts = freq_table[word_cnt].counts;
-
-			// Зануляем 32 байта вектора частот напрямую в таблице одной AVX2-инструкцией
+			uint8_t* target_counts = db.freqs[word_cnt].counts;
 			_mm256_store_si256((__m256i*)target_counts, v_zero);
 
 			uint32_t local_mask = 0;
 			uint8_t char_cnt = 0;
 			int is_word_valid = 1;
 
-			// Однопроходный разбор слова до конца строки
 			while (scan < file_end && *scan != '\n' && *scan != '\r') {
 				if (is_word_valid && (scan + 1 < file_end)) {
 					size_t step = 1;
@@ -95,18 +101,19 @@ int main(void) {
 			}
 
 			if (is_word_valid && char_cnt > 0) {
-				index_table[word_cnt].letter_mask = local_mask;
-				index_table[word_cnt].utf8_ptr = (const char*)line_start;
-				index_table[word_cnt].length_bytes = (uint16_t)(scan - line_start);
-				index_table[word_cnt].length_chars = char_cnt;
+				db.masks[word_cnt] = local_mask;
+				db.length_chars[word_cnt] = char_cnt;
+				db.utf8_ptrs[word_cnt] = (const char*)line_start;
+				db.length_bytes[word_cnt] = (uint16_t)(scan - line_start);
 				word_cnt++;
 			}
 		}
+		db.word_count = word_cnt;
 
 		uint64_t t_end = os_time_ns();
 		uint64_t parse_ns = t_end - t_start;
 
-		PrintString8(STR8("Словарь загружен. Обработано слов: "));
+		PrintString8(STR8("\nСловарь загружен. Обработано слов: "));
 		PrintInt((int64_t)word_cnt);
 		PrintString8(STR8("\nВремя парсинга словаря: "));
 		PrintInt((int64_t)parse_ns);
@@ -117,10 +124,9 @@ int main(void) {
 		ArenaMarker runtime_start = ArenaGetMarker(&arena);
 
 		while (1) {
-			PrintString8(STR8("Введите слово для поиска анаграмм: "));
+			PrintString8(STR8("Введите слово для поиска анаграмм (Enter для выхода): "));
 			string8 user_input = InputString8(&arena);
 
-			// Выход при вводе пустой строки
 			if (user_input.size == 0) {
 				break;
 			}
@@ -135,7 +141,7 @@ int main(void) {
 
 			uint64_t s_start = os_time_ns();
 
-			AnagramResult res = Anagram_Search(index_table, freq_table, word_cnt, q_mask, &q_freq, q_char_cnt, &arena);
+			AnagramResult res = Anagram_Search(&db, q_mask, &q_freq, q_char_cnt, &arena);
 
 			uint64_t s_end = os_time_ns();
 			uint64_t search_ns = s_end - s_start;
@@ -156,6 +162,9 @@ int main(void) {
 		}
 
 		Map_CloseDictFile(&dfile);
+	}
+	else {
+		PrintString8(STR8("\nОшибка: не удалось открыть файл словаря!\n"));
 	}
 
 	Pause();

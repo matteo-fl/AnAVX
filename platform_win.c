@@ -1,8 +1,5 @@
 ﻿#include "platform.h"
 
-// ============================================================================
-// Константы Windows API (из winnt.h, memoryapi.h, fileapi.h, consoleapi.h)
-// ============================================================================
 #define MEM_COMMIT            0x00001000
 #define MEM_RESERVE           0x00002000
 #define MEM_RELEASE           0x00008000
@@ -25,9 +22,6 @@
 
 #define INVALID_HANDLE_VAL    ((void*)(intptr_t)-1)
 
-// ============================================================================
-// Минимальные структуры WinAPI для ввода с консоли
-// ============================================================================
 typedef struct WinInputRecord {
 	uint16_t EventType;
 	uint16_t _padding;
@@ -44,9 +38,12 @@ typedef struct WinInputRecord {
 	} Event;
 } WinInputRecord;
 
-// ============================================================================
-// Прямые импорты функций из kernel32.dll (без подключения windows.h)
-// ============================================================================
+
+typedef struct WinMemoryRangeEntry {
+	void* VirtualAddress;
+	size_t NumberOfBytes;
+} WinMemoryRangeEntry;
+
 extern __declspec(dllimport) void* __stdcall VirtualAlloc(void* lpAddress, size_t dwSize, uint32_t flAllocationType, uint32_t flProtect);
 extern __declspec(dllimport) int      __stdcall VirtualFree(void* lpAddress, size_t dwSize, uint32_t dwFreeType);
 
@@ -76,9 +73,8 @@ extern __declspec(dllimport) void     __stdcall ExitProcess(uint32_t uExitCode);
 extern __declspec(dllimport) void* __stdcall GetCurrentProcess(void);
 extern __declspec(dllimport) int   __stdcall PrefetchVirtualMemory(void* hProcess, size_t NumberOfEntries, WinMemoryRangeEntry* VirtualAddresses, uint32_t Flags);
 
-// ============================================================================
-// Инициализация, таймер и завершение процесса
-// ============================================================================
+extern __declspec(dllimport) const uint16_t* __stdcall GetCommandLineW(void);
+
 static int64_t g_perf_freq = 0;
 
 void os_init(void) {
@@ -98,24 +94,20 @@ uint64_t os_time_ns(void) {
 	int64_t counter = 0;
 	QueryPerformanceCounter(&counter);
 
-	// Разделяем целую и дробную части секунд, чтобы избежать переполнения 64-битного числа
 	uint64_t sec = (uint64_t)(counter / g_perf_freq);
 	uint64_t rem = (uint64_t)(counter % g_perf_freq);
 	return sec * 1000000000ULL + (rem * 1000000000ULL) / (uint64_t)g_perf_freq;
 }
 
-// ============================================================================
-// Виртуальная память
-// ============================================================================
 void* os_reserve(size_t size) {
 	return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
 }
 
 int os_commit(void* ptr, size_t size) {
 	if (VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
-		return 1; // Ошибка
+		return 1;
 	}
-	return 0; // Успех
+	return 0;
 }
 
 int os_release(void* ptr, size_t size) {
@@ -129,9 +121,6 @@ int os_release(void* ptr, size_t size) {
 	return 0;
 }
 
-// ============================================================================
-// Консольный ввод-вывод
-// ============================================================================
 void os_write_stdout(const char* data, size_t size) {
 	if (!data || size == 0) {
 		return;
@@ -208,9 +197,6 @@ void os_pause(void) {
 	SetConsoleMode(hStdIn, mode);
 }
 
-// ============================================================================
-// Отображение файлов в память (Memory-Mapped Files)
-// ============================================================================
 int os_map_file_readonly(OsMappedFile* out_file, const char* path) {
 	if (!out_file || !path) {
 		return 1;
@@ -264,9 +250,6 @@ void os_unmap_file(OsMappedFile* file) {
 	*file = (OsMappedFile){ 0 };
 }
 
-// ============================================================================
-// Точка входа без CRT (для MSVC /NODEFAULTLIB)
-// ============================================================================
 extern int main(void);
 
 void mainCRTStartup(void) {
@@ -274,10 +257,7 @@ void mainCRTStartup(void) {
 	ExitProcess((uint32_t)code);
 }
 
-typedef struct WinMemoryRangeEntry {
-	void* VirtualAddress;
-	size_t NumberOfBytes;
-} WinMemoryRangeEntry;
+
 
 
 
@@ -289,4 +269,57 @@ void os_prefetch_memory(const void* ptr, size_t size) {
 	entry.NumberOfBytes = size;
 
 	PrefetchVirtualMemory(GetCurrentProcess(), 1, &entry, 0);
+}
+
+
+
+size_t os_get_arg1(char* out_buf, size_t capacity) {
+	if (!out_buf || capacity == 0) return 0;
+
+	const uint16_t* cmd = GetCommandLineW();
+	if (!cmd) return 0;
+
+	int in_quotes = 0;
+	while (*cmd) {
+		if (*cmd == L'"') {
+			in_quotes = !in_quotes;
+		}
+		else if (!in_quotes && (*cmd == L' ' || *cmd == L'\t')) {
+			break;
+		}
+		cmd++;
+	}
+
+	while (*cmd == L' ' || *cmd == L'\t') {
+		cmd++;
+	}
+	if (*cmd == 0) {
+		return 0;
+	}
+
+	uint16_t wide_arg[1024];
+	size_t wlen = 0;
+	in_quotes = 0;
+
+	while (*cmd && wlen < 1023) {
+		if (*cmd == L'"') {
+			in_quotes = !in_quotes;
+		}
+		else if (!in_quotes && (*cmd == L' ' || *cmd == L'\t')) {
+			break;
+		}
+		else {
+			wide_arg[wlen++] = *cmd;
+		}
+		cmd++;
+	}
+	wide_arg[wlen] = 0;
+
+	if (wlen == 0) return 0;
+
+	int bytes = WideCharToMultiByte(CP_UTF8, 0, wide_arg, (int)wlen, out_buf, (int)(capacity - 1), NULL, NULL);
+	if (bytes <= 0) return 0;
+
+	out_buf[bytes] = '\0';
+	return (size_t)bytes;
 }

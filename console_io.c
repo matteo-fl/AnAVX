@@ -13,13 +13,11 @@ void PrintInt(int64_t value) {
 }
 
 
-//________________________________________________________________________________________
 string8 InputString8(Arena* arena) {
 	string8 result = { 0 };
 	if (!arena) return result;
 
-	// Максимум 4096 символов из os_read_stdin * до 4 байт на символ в UTF-8 + 1 байт под '\0'
-	size_t max_bytes = 4096 * 4 + 1;
+		size_t max_bytes = 4096 * 4 + 1;
 	size_t start_used = arena->_used;
 
 	char* buf = ArenaPushArray(arena, char, max_bytes);
@@ -27,8 +25,7 @@ string8 InputString8(Arena* arena) {
 
 	size_t bytes_read = os_read_stdin(buf, max_bytes - 1);
 
-	// Обрезаем символы переноса строки (\r и \n)
-	while (bytes_read > 0 && (buf[bytes_read - 1] == '\r' || buf[bytes_read - 1] == '\n')) {
+		while (bytes_read > 0 && (buf[bytes_read - 1] == '\r' || buf[bytes_read - 1] == '\n')) {
 		bytes_read--;
 	}
 
@@ -36,8 +33,7 @@ string8 InputString8(Arena* arena) {
 	result.data = buf;
 	result.size = bytes_read;
 
-	// Возвращаем неиспользованную память обратно в арену (с учетом выравнивания 32 байта)
-	arena->_used = start_used + ALIGN_UP(bytes_read + 1, 32);
+		arena->_used = start_used + ALIGN_UP(bytes_read + 1, 32);
 
 	return result;
 }
