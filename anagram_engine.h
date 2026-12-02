@@ -9,7 +9,12 @@ typedef struct LetterFreqVector {
 } LetterFreqVector;
 
 typedef struct WordDatabase {
-	uint32_t* masks;        	uint8_t* length_chars; 	LetterFreqVector* freqs;        	const char** utf8_ptrs;    	uint16_t* length_bytes; 	size_t            word_count;
+	uint32_t* masks;        	
+	uint8_t* length_chars; 	
+	LetterFreqVector* freqs;        	
+	const char** utf8_ptrs;    	
+	uint16_t* length_bytes; 	
+	size_t word_count;
 } WordDatabase;
 
 typedef struct AnagramResult {
